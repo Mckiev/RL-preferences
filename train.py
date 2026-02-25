@@ -249,18 +249,39 @@ def rm_loss_func(ret0, ret1, label, device = 'cuda:0'):
 def calc_val_loss(reward_model, data_buffer, device):
     '''
     computes average loss over the validation set
+    Note: we keep the model in training mode so forward() returns tensors,
+    but disable dropout and batchnorm via torch.no_grad + manual flags
     '''
+
+    # Temporarily disable dropout by setting p=0
+    dropout_layers = [m for m in reward_model.modules() if isinstance(m, nn.Dropout2d)]
+    saved_p = [l.p for l in dropout_layers]
+    for l in dropout_layers:
+        l.p = 0.0
+
+    # Use running stats for batchnorm instead of batch stats
+    bn_layers = [m for m in reward_model.modules() if isinstance(m, nn.BatchNorm2d)]
+    saved_momentum = [l.momentum for l in bn_layers]
+    for l in bn_layers:
+        l.eval()
 
     loss = 0
     num_pairs = 0
-    for clip0, clip1 , label in data_buffer.val_iter():
+    with torch.no_grad():
+        for clip0, clip1 , label in data_buffer.val_iter():
 
-        ret0 = reward_model(clip0)
-        ret1 = reward_model(clip1)
-        loss += rm_loss_func(ret0, ret1, label, device).item()
-        num_pairs += 1
+            ret0 = reward_model(clip0)
+            ret1 = reward_model(clip1)
+            loss += rm_loss_func(ret0, ret1, label, device).item()
+            num_pairs += 1
 
     av_loss = loss / num_pairs
+
+    # Restore dropout and batchnorm
+    for l, p in zip(dropout_layers, saved_p):
+        l.p = p
+    for l in bn_layers:
+        l.train()
 
     return av_loss
 
@@ -375,7 +396,7 @@ def collect_annotations(venv, policy, num_pairs, clip_size, to_cuda = True):
 
     #collecting 10x as many observations as needed for randomization
     while len(clip_pool) < 10 * num_pairs * 2:
-        clip_returns = n_envs * [0]
+        clip_returns = np.zeros(n_envs)
         for _ in range(clip_size):
             # _states are only useful when using LSTM policies
             action_b , _states = policy.predict(obs_b)
